@@ -1,5 +1,5 @@
 const {execFileSync} = require('node:child_process');
-const {copyFileSync, mkdtempSync, rmSync} = require('node:fs');
+const {copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync} = require('node:fs');
 const {tmpdir} = require('node:os');
 const {join, resolve} = require('node:path');
 const {pathToFileURL} = require('node:url');
@@ -63,6 +63,47 @@ test('an exported gallery shows two independent outcome reports offline', async 
     }
     expect(await page.locator('iframe').first().evaluate(frame => frame.contentDocument === null)).toBe(true);
     expect(network).toEqual([]);
+  } finally {
+    rmSync(temp, {recursive: true, force: true});
+  }
+});
+
+test('a linked stylesheet shows its local background image in the standalone gallery', async ({page}) => {
+  const temp = mkdtempSync(join(tmpdir(), 'projectweave-report-css-'));
+  try {
+    const bundle = join(temp, 'bundle');
+    const styles = join(bundle, 'styles');
+    mkdirSync(styles, {recursive: true});
+    writeFileSync(join(bundle, 'index.html'),
+      '<link rel="stylesheet" href="styles/report.css"><div class="art" role="img" aria-label="Artwork"></div>');
+    writeFileSync(join(styles, 'report.css'),
+      '.art { width: 80px; height: 60px; background-image: url(art.svg) }');
+    writeFileSync(join(styles, 'art.svg'),
+      '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="60"><rect width="80" height="60" fill="green"/></svg>');
+    const portable = join(temp, 'gallery.html');
+    execFileSync('python3', ['-c', `
+from pathlib import Path
+import sys
+from projectweave.report_html import compile_report, render_gallery
+
+report = compile_report(Path(sys.argv[1]), "CSS artwork")
+item = {"project": "CSS artwork", "status": "generated", "generated_at": "2026-12-03T00:00:00+00:00"}
+Path(sys.argv[2]).write_text(render_gallery([(item, report)]), encoding="utf-8")
+`, bundle, portable], {cwd: resolve(__dirname, '../..')});
+    rmSync(bundle, {recursive: true});
+
+    await page.goto(pathToFileURL(portable).href);
+    const artwork = page.frameLocator('iframe').getByRole('img', {name: 'Artwork'});
+    await expect(artwork).toBeVisible();
+    await expect(artwork).toHaveCSS('background-image', /^url\("data:image\/svg\+xml;base64,/);
+    const size = await artwork.evaluate(async element => {
+      const background = getComputedStyle(element).backgroundImage;
+      const image = new Image();
+      image.src = background.slice(5, -2);
+      await image.decode();
+      return [image.naturalWidth, image.naturalHeight];
+    });
+    expect(size).toEqual([80, 60]);
   } finally {
     rmSync(temp, {recursive: true, force: true});
   }

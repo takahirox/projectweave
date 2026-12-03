@@ -107,10 +107,11 @@ generation with a nonzero exit so ProjectWeave keeps the earlier report.
 Use relative references such as `images/current.png` in `<img src>`.
 Link local UTF-8 stylesheets with `<link rel="stylesheet" href="report.css">`
 or use inline styles. Images can use PNG, JPEG, GIF, WebP, AVIF or SVG.
-Use SVG through an image element. For other CSS assets such as backgrounds or
-fonts, supply data URLs within the CSS. Compose the report to fit an A4-like
-iframe around 300–450 CSS pixels wide. Make the primary evidence visible
-without scrolling inside the report.
+Use SVG through an image element or as a CSS image. The exporter embeds local
+images referenced by CSS `url(...)` relative to the stylesheet, or relative to
+`index.html` for inline CSS. For fonts, supply data URLs within the CSS.
+Compose the report to fit an A4-like iframe around 300–450 CSS pixels wide.
+Make the primary evidence visible without scrolling inside the report.
 
 With an AI-driven graph, use an `agent` node with a Project-owned
 `instruction` and a command wrapper that launches the chosen agent. Give the

@@ -3,6 +3,7 @@ from base64 import b64encode
 from html import escape
 from html.parser import HTMLParser
 from pathlib import PurePosixPath
+from posixpath import normpath
 import re
 import stat
 from urllib.parse import unquote, urlsplit
@@ -26,6 +27,17 @@ IMAGE_TYPES = {
     ".avif": "image/avif", ".gif": "image/gif", ".jpeg": "image/jpeg", ".jpg": "image/jpeg",
     ".png": "image/png", ".svg": "image/svg+xml", ".webp": "image/webp",
 }
+CSS_STRING = r""" "(?:\\.|[^"\\])*" | '(?:\\.|[^'\\])*' """
+CSS_ESCAPE = r"\\(?:([0-9a-f]{1,6})(?:\r\n|[ \t\r\n\f])?|\r\n|[^0-9a-f])"
+# Skip comments and strings so only URL tokens can cause bundle reads.
+# Keep escapes and unquoted URLs atomic so malformed CSS cannot force backtracking through them.
+CSS_TOKEN = re.compile(rf"""
+    /\*.*?(?:\*/|$)
+    | (?<![\w#@\\-])url\([ \t\r\n\f]*
+        (?P<url>{CSS_STRING}|(?:(?>{CSS_ESCAPE})|[^"'()\\\x00-\x20\x7f])++)
+        [ \t\r\n\f]*\)
+    | {CSS_STRING}
+""", re.IGNORECASE | re.DOTALL | re.VERBOSE)
 REPORT_POLICY = ("default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; "
                  "base-uri 'none'; form-action 'none'")
 GALLERY_POLICY = ("default-src 'none'; style-src 'unsafe-inline'; frame-src about:; img-src data:; font-src data:; "
@@ -62,9 +74,12 @@ def style_element(css):
     return "<style>" + re.sub(r"</style", lambda _: r"\3c /style", css, flags=re.IGNORECASE) + "</style>"
 
 
-def attributes(attrs):
-    return {name: value for name, value in attrs.items()
-            if name in ATTRIBUTES or re.fullmatch(r"(?:aria|data)-[a-z0-9_-]+", name)}
+def css_unescape(match):
+    if match[1] is not None:
+        codepoint = int(match[1], 16)
+        return chr(codepoint) if 0 < codepoint <= 0x10ffff and not 0xd800 <= codepoint <= 0xdfff else "\ufffd"
+    char = match[0][1:]
+    return "" if char in {"\r\n", "\r", "\n", "\f"} else char
 
 
 def serialize(attrs):
@@ -82,7 +97,7 @@ class PassiveReport(HTMLParser):
         self.html_attrs = {"lang": "en"}
         self.body_attrs = {}
 
-    def asset(self, src):
+    def asset(self, src, base=None, suffixes=None):
         try:
             url = urlsplit(src)
         except ValueError:
@@ -90,20 +105,45 @@ class PassiveReport(HTMLParser):
         path = PurePosixPath(unquote(url.path))
         if url.scheme or url.netloc or not url.path or path.is_absolute():
             return None
-        require(".." not in path.parts and "\\" not in str(path) and "\0" not in str(path),
-                "Report asset path escapes the bundle", "bundle")
+        if suffixes is not None and path.suffix.lower() not in suffixes:
+            return None
+        safe = "\\" not in str(path) and "\0" not in str(path)
+        if base is not None:
+            path = PurePosixPath(normpath(base / path))
+        require(safe and ".." not in path.parts, "Report asset path escapes the bundle", "bundle")
         require(path.as_posix() in self.files, "Missing local report asset", "bundle")
-        return self.files[path.as_posix()]
+        return path
 
-    def image(self, src):
-        path = self.asset(src)
+    def image(self, src, base=None):
+        path = self.asset(src, base, IMAGE_TYPES if base is not None else None)
         if path is None:
             return None
         mime = IMAGE_TYPES.get(path.suffix.lower())
         require(mime is not None, "Unsupported report image format", "bundle")
         if path not in self.images:
-            self.images[path] = f"data:{mime};base64,{b64encode(path.read_bytes()).decode('ascii')}"
+            content = self.files[path.as_posix()].read_bytes()
+            self.images[path] = f"data:{mime};base64,{b64encode(content).decode('ascii')}"
         return self.images[path]
+
+    def css(self, css, base=PurePosixPath(".")):
+        def embed(match):
+            url = match["url"]
+            if url is None:
+                return match[0]
+            if url.startswith(('"', "'")):
+                url = url[1:-1]
+            src = re.sub(CSS_ESCAPE, css_unescape, url, flags=re.IGNORECASE | re.DOTALL)
+            image = self.image(src, base)
+            return f'url("{image}")' if image else match[0]
+
+        return CSS_TOKEN.sub(embed, css)
+
+    def attributes(self, attrs):
+        allowed = {name: value for name, value in attrs.items()
+                   if name in ATTRIBUTES or re.fullmatch(r"(?:aria|data)-[a-z0-9_-]+", name)}
+        if "style" in allowed:
+            allowed["style"] = self.css(allowed["style"])
+        return allowed
 
     def handle_starttag(self, tag, attrs):
         if self.raw:
@@ -114,13 +154,14 @@ class PassiveReport(HTMLParser):
         elif tag == "link" and attrs.get("rel", "").lower() == "stylesheet":
             path = self.asset(attrs.get("href", ""))
             if path is not None:
-                self.styles.append(style_element(path.read_text(encoding="utf-8")))
+                css = self.files[path.as_posix()].read_text(encoding="utf-8")
+                self.styles.append(style_element(self.css(css, path.parent)))
         elif tag == "html":
-            self.html_attrs.update(attributes(attrs))
+            self.html_attrs.update(self.attributes(attrs))
         elif tag == "body":
-            self.body_attrs.update(attributes(attrs))
+            self.body_attrs.update(self.attributes(attrs))
         elif tag == "img" or tag in ELEMENTS:
-            allowed = attributes(attrs)
+            allowed = self.attributes(attrs)
             if tag == "img":
                 src = self.image(attrs.get("src", ""))
                 if src is None:
@@ -140,7 +181,7 @@ class PassiveReport(HTMLParser):
 
     def handle_data(self, data):
         if self.raw == "style":
-            self.styles.append(style_element(data))
+            self.styles.append(style_element(self.css(data)))
         elif self.raw is None:
             self.body.append(escape(data))
 

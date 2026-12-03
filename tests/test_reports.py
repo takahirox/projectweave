@@ -173,6 +173,24 @@ class ReportTests(unittest.TestCase):
         self.assertIn("Not yet generated", html)
         self.assertNotIn("<iframe ", html)
 
+    def test_out_of_range_timeout_skips_generator_and_publishes_other_report(self):
+        graph_path = self.alpha / "report-graph.json"
+        graph = json.loads(graph_path.read_text())
+        graph["nodes"]["render"]["executor"]["timeout"] = 10**40
+        write_json(graph_path, graph)
+
+        summary = self.run_reports(1)
+        alpha, other = summary["projects"]
+        self.assertEqual((alpha["project"], alpha["status"]), ("alpha", "failed"))
+        self.assertIn("timeout exceeds", alpha["failure"])
+        self.assertFalse((self.alpha / "calls").exists())
+        self.assertFalse(self.history("alpha").exists())
+        self.assertEqual((other["project"], other["status"]), ("other", "generated"))
+        self.assertTrue((self.history("other") / "metadata.json").is_file())
+        gallery = Path(summary["gallery"]).read_text()
+        self.assertIn("Update failed", gallery)
+        self.assertIn('<iframe title="other report"', gallery)
+
     def test_output_ownership_and_advisory_lock(self):
         self.output.mkdir()
         private = self.output / "index.html"
@@ -224,6 +242,30 @@ class ReportBundleTests(unittest.TestCase):
             self.assertIn("sandbox srcdoc=", gallery)
             self.assertIn("&lt;example &quot;report&quot;&gt;", gallery)
             self.assertNotIn('<example "report">', gallery)
+
+    def test_embeds_css_images_relative_to_the_stylesheet_or_html(self):
+        with TemporaryDirectory() as temp:
+            bundle = Path(temp)
+            (bundle / "styles").mkdir()
+            (bundle / "art work.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
+            css = bundle / "styles" / "report.css"
+            css.write_text(r"""
+                /* url(never-read.svg) */
+                .art {background-image: URL(../art\ work.svg)}
+                .label::after {content: "url(also-never-read.svg)"}
+            """)
+            (bundle / "index.html").write_text("""
+                <link rel="stylesheet" href="styles/report.css">
+                <style>body {background-image: url("art%20work.svg")}</style>
+                <div class="art" style="background-image: url('art work.svg')"></div>
+            """)
+            result = compile_report(bundle, "test")
+            self.assertEqual(result.count("data:image/svg+xml;base64,"), 3)
+            self.assertIn('content: "url(also-never-read.svg)"', result)
+
+            css.write_text(".art {background-image: url(../%2e%2e/secret.svg)}")
+            with self.assertRaisesRegex(Failure, "escapes"):
+                compile_report(bundle, "test")
 
     def test_rejects_bundle_traversal_links_and_special_files(self):
         with TemporaryDirectory() as temp:

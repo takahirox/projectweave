@@ -23,6 +23,8 @@ VERSION = 1
 SEQUENCE = re.compile(r"[0-9]{12}")
 COMMIT = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 DIGEST = re.compile(r"[0-9a-f]{64}")
+# The subprocess pipe poller takes a signed 32-bit timeout in milliseconds.
+MAX_REPORT_TIMEOUT = (2**31 - 1) // 1000
 
 
 def json_text(value):
@@ -109,6 +111,10 @@ def configured_graph(directory):
     project = load_project(directory)
     graph = load_graph(directory, config["graph"])
     require(not unsafe_graph(graph), "Report graph must run without Task inputs or GitHub actions")
+    for name, node in graph["nodes"].items():
+        timeout = node.get("executor", {}).get("timeout")
+        require(timeout is None or timeout <= MAX_REPORT_TIMEOUT,
+                f"Report node {name!r} timeout exceeds {MAX_REPORT_TIMEOUT} seconds")
     return config, project, graph
 
 
