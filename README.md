@@ -217,7 +217,8 @@ npm test
 These tests serve the actual localhost dashboard with fixture execution state
 and cover desktop/narrow layouts, node and run selection, canvas dragging,
 pan/zoom, live refresh/focus behavior, trace filtering, reconnects, and safe
-rendering of external content. `npm run test:layout` runs directed layout tests
+rendering of external content. They also open the exported report gallery in
+desktop and narrow browsers. `npm run test:layout` runs directed layout tests
 without a browser.
 
 For contributions, follow the [development flow](docs/development-flow.md),
@@ -239,6 +240,10 @@ the canvas focused, arrow keys pan, `+`/`-` zoom, and `0` fits the graph. Select
 nodes by click or Enter/Space to inspect their execution state and output.
 Positions and the viewport survive live refreshes within the dashboard session;
 they are visualization state only and never change the GitWeave definition.
+
+Run `projectweave report --output ./reports` from the root workspace to update
+opted-in Projects and open `reports/index.html` for their visual outcomes.
+See the [report guide](docs/reports.md) for configuration and a runnable demo.
 
 A ProjectWeave Project is a GitHub Project whose Tasks are repository Issues
 from one or more repositories. One root workspace manages any number of Projects

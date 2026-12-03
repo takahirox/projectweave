@@ -11,6 +11,7 @@ from .dashboard import Dashboard
 from .execution import ExecutionRegistry
 from .graph import validate
 from .readiness import execute as issue_readiness
+from .reports import update_reports
 from .review import execute as issue_review
 from .routing import execute as issue_route
 from .setup import add_init_arguments, init_project, init_root
@@ -61,6 +62,8 @@ def main(argv=None):
     graph_run.add_argument("project", help="Project directory name under projects/")
     graph_run.add_argument("--graph", required=True, help="Graph path relative to the Project workspace")
     graph_run.add_argument("--input", help="Operator input text, available at /input")
+    reports = commands.add_parser("report", help="Update opted-in Project reports and write an offline HTML gallery")
+    reports.add_argument("--output", required=True, type=Path, help="Dedicated report output directory")
     loop = commands.add_parser("coordinate", help="Observe, admit and launch Tasks across all Projects")
     loop.add_argument("--once", action="store_true", help="One pass: launch what is admitted and wait for it")
     loop.add_argument("--poll-seconds", type=positive, help="Re-observe interval (default from projectweave.json, else 300)")
@@ -99,6 +102,10 @@ def main(argv=None):
             record = run_graph(project_dir(root, args.project), args.graph, operator_input=args.input)
             emit(record)
             return 1 if record["failure"] else 0
+        if args.command == "report":
+            summary = update_reports(root, args.output)
+            emit(summary)
+            return 1 if any(item.get("failure") for item in summary["projects"]) else 0
         if args.command == "complete":
             emit(complete(project_dir(root, args.project), read_task(args.task)))
             return 0

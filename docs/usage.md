@@ -43,6 +43,7 @@ supported. Run every command below from the root workspace.
 | `projectweave claim NAME` | Under the Project's lock, select one runnable Task, set it `In Progress`, and print it (or `null`). |
 | `projectweave run-task NAME --task FILE\|-` | Run the Project's `graph.json` for an already-claimed Task (JSON from a file or stdin) and print the Run receipt. |
 | `projectweave run-graph NAME --graph PATH [--input TEXT]` | Run a selected Project graph without claiming a Task and print the Run receipt. PATH is relative to `projects/NAME/`. |
+| `projectweave report --output DIR` | Update opted-in Projects and write a self-contained [visual report gallery](reports.md). |
 | `projectweave complete NAME --task FILE\|-` | Explicitly set the claimed Task's Project item to `Done`. |
 | `projectweave run NAME` | One Task, synchronously: resource admission → `claim` → `run-task` → wait. |
 | `projectweave coordinate [--once] [--poll-seconds N] [--web]` | The multi-Project loop and optional local dashboard (below). |
