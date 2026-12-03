@@ -27,21 +27,25 @@ IMAGE_TYPES = {
     ".avif": "image/avif", ".gif": "image/gif", ".jpeg": "image/jpeg", ".jpg": "image/jpeg",
     ".png": "image/png", ".svg": "image/svg+xml", ".webp": "image/webp",
 }
+IMAGE_MIME_TYPES = frozenset(IMAGE_TYPES.values())
 CSS_STRING = r""" "(?:\\.|[^"\\])*" | '(?:\\.|[^'\\])*' """
 CSS_ESCAPE = r"\\(?:([0-9a-f]{1,6})(?:\r\n|[ \t\r\n\f])?|\r\n|[^0-9a-f])"
-# Skip comments and strings so only URL tokens can cause bundle reads.
+# Skip comments and ordinary strings so only asset references can cause bundle reads.
 # Keep escapes and unquoted URLs atomic so malformed CSS cannot force backtracking through them.
 CSS_TOKEN = re.compile(rf"""
     /\*.*?(?:\*/|$)
-    | (?<![\w#@\\-])url\([ \t\r\n\f]*
-        (?P<url>{CSS_STRING}|(?:(?>{CSS_ESCAPE})|[^"'()\\\x00-\x20\x7f])++)
-        [ \t\r\n\f]*\)
-    | {CSS_STRING}
+    | (?P<import>(?<!\\)@import(?:[ \t\r\n\f]|/\*.*?\*/)*+)?
+      (?:
+          (?<![\w#@\\-])url\([ \t\r\n\f]*
+            (?P<url>{CSS_STRING}|(?:(?>{CSS_ESCAPE})|[^"'()\\\x00-\x20\x7f])++)
+            [ \t\r\n\f]*\)
+          | (?P<string>{CSS_STRING})
+      )
 """, re.IGNORECASE | re.DOTALL | re.VERBOSE)
-REPORT_POLICY = ("default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; "
+# Embedded stylesheet imports, images, and fonts can load without file or network access.
+REPORT_POLICY = ("default-src 'none'; style-src 'unsafe-inline' data:; img-src data:; font-src data:; "
                  "base-uri 'none'; form-action 'none'")
-GALLERY_POLICY = ("default-src 'none'; style-src 'unsafe-inline'; frame-src about:; img-src data:; font-src data:; "
-                  "base-uri 'none'; form-action 'none'")
+GALLERY_POLICY = REPORT_POLICY + "; frame-src about:"
 
 
 def document(title, policy, body, style="", html_attrs=' lang="en"', body_attrs=""):
@@ -84,6 +88,12 @@ def css_unescape(match):
     return "" if char in {"\r\n", "\r", "\n", "\f"} else char
 
 
+def css_url(value):
+    if value.startswith(('"', "'")):
+        value = value[1:-1]
+    return re.sub(CSS_ESCAPE, css_unescape, value, flags=re.IGNORECASE | re.DOTALL)
+
+
 def serialize(attrs):
     return "".join(f' {name}="{escape(value, quote=True)}"' for name, value in attrs.items())
 
@@ -118,6 +128,11 @@ class PassiveReport(HTMLParser):
         return path, url.fragment
 
     def image(self, src, base=None):
+        src = src.lstrip(" \t\r\n\f")
+        if base is None and src[:5].lower() == "data:":
+            header, comma, _ = src[5:].partition(",")
+            mime = header.partition(";")[0].strip().lower()
+            return src if comma and mime in IMAGE_MIME_TYPES else None
         asset = self.asset(src, base, IMAGE_TYPES if base is not None else None)
         if asset is None:
             return None
@@ -133,15 +148,25 @@ class PassiveReport(HTMLParser):
         encoded_fragment = quote(fragment, safe="%!$&'()*+,;=:/?@#")
         return f"{self.images[path]}#{encoded_fragment}"
 
-    def css(self, css, base=PurePosixPath(".")):
+    def stylesheet(self, path, importing=()):
+        css = self.files[path.as_posix()].read_text(encoding="utf-8-sig")
+        return self.css(css, path.parent, (*importing, path))
+
+    def css(self, css, base=PurePosixPath("."), importing=None):
         def embed(match):
+            directive = match["import"]
             url = match["url"]
+            if directive is not None and importing is not None:
+                asset = self.asset(css_url(url or match["string"]), base)
+                if asset is None:
+                    return match[0]
+                path, _ = asset
+                # Keep the browser's import conditions and cascade. Drop cycle edges.
+                imported = "" if path in importing else self.stylesheet(path, importing)
+                return f'{directive}url("data:text/css;charset=utf-8,{quote(imported, safe="")}")'
             if url is None:
                 return match[0]
-            if url.startswith(('"', "'")):
-                url = url[1:-1]
-            src = re.sub(CSS_ESCAPE, css_unescape, url, flags=re.IGNORECASE | re.DOTALL)
-            image = self.image(src, base)
+            image = self.image(css_url(url), base)
             return f'url("{image}")' if image else match[0]
 
         return CSS_TOKEN.sub(embed, css)
@@ -165,8 +190,7 @@ class PassiveReport(HTMLParser):
             asset = self.asset(attrs.get("href", ""))
             if asset is not None:
                 path, _ = asset
-                css = self.files[path.as_posix()].read_text(encoding="utf-8")
-                self.styles.append(style_element(self.css(css, path.parent), attrs.get("media")))
+                self.styles.append(style_element(self.stylesheet(path), attrs.get("media")))
         elif tag == "html":
             self.html_attrs.update(self.attributes(attrs))
         elif tag == "body":
@@ -192,7 +216,7 @@ class PassiveReport(HTMLParser):
 
     def handle_data(self, data):
         if self.raw == "style":
-            self.styles.append(style_element(self.css(data), self.style_media))
+            self.styles.append(style_element(self.css(data, importing=()), self.style_media))
         elif self.raw is None:
             self.body.append(escape(data))
 

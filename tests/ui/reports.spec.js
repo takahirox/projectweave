@@ -114,6 +114,80 @@ test('a linked stylesheet shows its local background image in the standalone gal
   }
 });
 
+test('a linked stylesheet resolves nested local imports in the offline gallery', async ({page, context}) => {
+  const temp = mkdtempSync(join(tmpdir(), 'projectweave-report-imports-'));
+  try {
+    const bundle = join(temp, 'bundle');
+    const theme = join(bundle, 'styles', 'theme');
+    mkdirSync(theme, {recursive: true});
+    writeFileSync(join(bundle, 'index.html'), `
+      <link rel="stylesheet" href="styles/report.css">
+      <div class="art">Artwork</div>
+    `);
+    writeFileSync(join(bundle, 'styles', 'report.css'), `
+      @import "theme/artwork.css" layer(artwork) supports(display: grid) screen;
+      .art { width: 80px }
+    `);
+    writeFileSync(join(theme, 'artwork.css'), `
+      @import /* local palette */ url(../palette.css);
+      div.art { width: 120px; background-image: url(art.svg) }
+    `);
+    writeFileSync(join(bundle, 'styles', 'palette.css'), `
+      @import "report.css";
+      @import "https://example.invalid/remote.css";
+      .art { color: rgb(1, 2, 3) }
+    `);
+    writeFileSync(join(theme, 'art.svg'),
+      '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="60"><rect width="80" height="60" fill="green"/></svg>');
+    const portable = join(temp, 'gallery.html');
+    exportGallery(bundle, portable, 'Imported styles');
+    rmSync(bundle, {recursive: true});
+
+    const remote = page.waitForEvent('requestfailed', request => request.url() === 'https://example.invalid/remote.css');
+    await context.setOffline(true);
+    await page.goto(pathToFileURL(portable).href);
+    const artwork = page.frameLocator('iframe').locator('.art');
+    await expect(artwork).toHaveCSS('color', 'rgb(1, 2, 3)');
+    await expect(artwork).toHaveCSS('width', '80px');
+    await expect(artwork).toHaveCSS('background-image', /^url\("data:image\/svg\+xml;base64,/);
+    await page.emulateMedia({media: 'print'});
+    await expect(artwork).toHaveCSS('background-image', 'none');
+    expect((await remote).failure()).toEqual({errorText: 'csp'});
+  } finally {
+    rmSync(temp, {recursive: true, force: true});
+  }
+});
+
+test('supported HTML image data URLs decode in the offline gallery', async ({page, context}) => {
+  const temp = mkdtempSync(join(tmpdir(), 'projectweave-report-data-'));
+  try {
+    const bundle = join(temp, 'bundle');
+    mkdirSync(bundle);
+    const gif = 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+    const svg = encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8"/>');
+    writeFileSync(join(bundle, 'index.html'), `
+      <img src="data:image/gif;base64,${gif}" alt="Inline GIF">
+      <img src="data:image/svg+xml;charset=utf-8,${svg}" alt="Inline SVG">
+      <img src="data:text/html,%3Cp%3EPage%3C%2Fp%3E" alt="Unsupported data">
+    `);
+    const portable = join(temp, 'gallery.html');
+    exportGallery(bundle, portable, 'Inline images');
+    rmSync(bundle, {recursive: true});
+
+    await context.setOffline(true);
+    await page.goto(pathToFileURL(portable).href);
+    const report = page.frameLocator('iframe');
+    await expect(report.locator('img')).toHaveCount(2);
+    const dimensions = await report.locator('img').evaluateAll(images => Promise.all(images.map(async image => {
+      await image.decode();
+      return [image.naturalWidth, image.naturalHeight];
+    })));
+    expect(dimensions).toEqual([[1, 1], [12, 8]]);
+  } finally {
+    rmSync(temp, {recursive: true, force: true});
+  }
+});
+
 test('SVG fragments select distinct HTML and CSS views in the offline gallery', async ({page, context}) => {
   const temp = mkdtempSync(join(tmpdir(), 'projectweave-report-svg-'));
   try {

@@ -311,6 +311,20 @@ class ReportBundleTests(unittest.TestCase):
             with self.assertRaisesRegex(Failure, "escapes"):
                 compile_report(bundle, "test")
 
+    def test_imported_stylesheets_use_bundle_path_checks(self):
+        with TemporaryDirectory() as temp:
+            bundle = Path(temp)
+            styles = bundle / "styles"
+            styles.mkdir()
+            (bundle / "index.html").write_text('<link rel="stylesheet" href="styles/report.css"><p>Report</p>')
+            css = styles / "report.css"
+            css.write_text('@import "../%2e%2e/private.css";')
+            with self.assertRaisesRegex(Failure, "escapes"):
+                compile_report(bundle, "test")
+            css.write_text('@import url(missing.css);')
+            with self.assertRaisesRegex(Failure, "Missing local report asset"):
+                compile_report(bundle, "test")
+
     def test_rejects_bundle_traversal_links_and_special_files(self):
         with TemporaryDirectory() as temp:
             outside = Path(temp) / "secret.png"
