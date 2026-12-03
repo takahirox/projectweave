@@ -106,9 +106,8 @@ def unsafe_graph(graph):
                for node in graph["nodes"].values())
 
 
-def configured_graph(directory):
+def configured_graph(directory, project):
     config = validate_report(decode((directory / CONFIG).read_text(encoding="utf-8")))
-    project = load_project(directory)
     graph = load_graph(directory, config["graph"])
     require(not unsafe_graph(graph), "Report graph must run without Task inputs or GitHub actions")
     for name, node in graph["nodes"].items():
@@ -155,24 +154,32 @@ def report_output(output):
         os.close(fd)
 
 
-def load_success(history):
-    sequence = max((path.name for path in history.iterdir() if SEQUENCE.fullmatch(path.name)), default=None)
-    if sequence is None:
-        return 1, None, None
-    entry = owned_directory(history / sequence)
-    metadata = decode(owned_file(entry / "metadata.json").read_text(encoding="utf-8"))
-    keys(metadata, {"sources", "fingerprint", "observed_at", "generated_at"},
-         {"sources", "fingerprint", "observed_at", "generated_at"})
-    require(isinstance(metadata["sources"], dict) and isinstance(metadata["fingerprint"], str)
-            and DIGEST.fullmatch(metadata["fingerprint"]), "Invalid stored report identity", "history")
-    for field in ("observed_at", "generated_at"):
-        try:
-            date = datetime.fromisoformat(metadata[field])
-        except (TypeError, ValueError) as exc:
-            raise Failure("history", "Invalid stored report date") from exc
-        require(date.tzinfo is not None, "Stored report date must include a time zone", "history")
-    html = owned_file(entry / "index.html").read_text(encoding="utf-8")
-    return int(sequence) + 1, metadata, html
+def project_identity(project):
+    return {"owner": project["owner"].lower(), "owner_type": project["owner_type"], "number": project["number"]}
+
+
+def load_success(history, identity):
+    sequences = sorted((path.name for path in history.iterdir() if SEQUENCE.fullmatch(path.name)), reverse=True)
+    next_sequence = int(sequences[0]) + 1 if sequences else 1
+    fields = {"sources", "fingerprint", "observed_at", "generated_at"}
+    for sequence in sequences:
+        entry = owned_directory(history / sequence)
+        metadata = decode(owned_file(entry / "metadata.json").read_text(encoding="utf-8"))
+        keys(metadata, fields | {"project_identity"}, fields)
+        # Legacy entries have no identity, so their Project cannot be verified.
+        if metadata.pop("project_identity", None) != identity:
+            continue
+        require(isinstance(metadata["sources"], dict) and isinstance(metadata["fingerprint"], str)
+                and DIGEST.fullmatch(metadata["fingerprint"]), "Invalid stored report identity", "history")
+        for field in ("observed_at", "generated_at"):
+            try:
+                date = datetime.fromisoformat(metadata[field])
+            except (TypeError, ValueError) as exc:
+                raise Failure("history", "Invalid stored report date") from exc
+            require(date.tzinfo is not None, "Stored report date must include a time zone", "history")
+        html = owned_file(entry / "index.html").read_text(encoding="utf-8")
+        return next_sequence, metadata, html
+    return next_sequence, None, None
 
 
 def generate(directory, output, destination, name, settings, current, previous):
@@ -190,7 +197,7 @@ def generate(directory, output, destination, name, settings, current, previous):
             raise Failure("generation", f"Report graph failed ({kind})")
         html = compile_report(bundle, name)
         # A generator should read the supplied immutable commits or stable file inputs.
-        latest = configured_graph(directory)
+        latest = configured_graph(directory, load_project(directory))
         require(observe(directory, *latest)["fingerprint"] == current["fingerprint"],
                 "Report inputs changed during generation", "observation")
     metadata = {**current, "generated_at": now()}
@@ -198,7 +205,8 @@ def generate(directory, output, destination, name, settings, current, previous):
         publication = Path(staging) / "publication"
         publication.mkdir()
         (publication / "index.html").write_text(html, encoding="utf-8")
-        (publication / "metadata.json").write_text(json_text(metadata) + "\n", encoding="utf-8")
+        stored = {**metadata, "project_identity": project_identity(project)}
+        (publication / "metadata.json").write_text(json_text(stored) + "\n", encoding="utf-8")
         publication.rename(destination)
     return metadata, html
 
@@ -206,9 +214,10 @@ def generate(directory, output, destination, name, settings, current, previous):
 def update_project(directory, output, history, name):
     previous = html = None
     try:
+        project = load_project(directory)
         project_history = owned_directory(history / name, create=True)
-        sequence, previous, html = load_success(project_history)
-        settings = configured_graph(directory)
+        sequence, previous, html = load_success(project_history, project_identity(project))
+        settings = configured_graph(directory, project)
         current = observe(directory, *settings)
         if previous and previous["fingerprint"] == current["fingerprint"]:
             return {"project": name, "status": "reused", "generated_at": previous["generated_at"]}, html

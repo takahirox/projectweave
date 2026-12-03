@@ -132,8 +132,11 @@ overlapping invocations against that destination.
   entire output directory, including the marker.
 - `history/NAME/NNNNNNNNNNNN/` holds each successful standalone `index.html`
   and `metadata.json` in publication order. A whole history entry is published
-  at once. The gallery uses the latest successful entry for each currently
-  opted-in Project. Earlier entries remain available.
+  at once. Each entry records the GitHub Project's owner type, lowercased
+  owner login, and Project number. Comparisons and the gallery use the latest
+  success matching that identity under `NAME`. Earlier entries remain
+  available, including entries without a recorded identity. The next run
+  generates a fresh report for any Project whose history lacks a matching entry.
 - Temporary generator bundles are cleaned up after the run. The published HTML
   retains embedded artwork. Unreferenced source files and raw generator
   outputs stay out of the gallery and history.

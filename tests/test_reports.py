@@ -1,3 +1,4 @@
+from html import unescape
 import json
 import os
 from pathlib import Path
@@ -160,6 +161,49 @@ class ReportTests(unittest.TestCase):
         self.assertIn(self.first_commit, report)
         self.assertIn(final_commit, report)
         self.assertNotIn(failed_commit, report)
+
+    def test_reused_directory_name_keeps_project_histories_separate(self):
+        self.assertEqual(self.statuses(), {"alpha": "generated", "other": "generated"})
+        original = self.history("alpha") / "index.html"
+        original_html = original.read_bytes()
+        project_path = self.alpha / "project.json"
+        config_path = self.alpha / "report.json"
+        project = json.loads(project_path.read_text())
+        config = json.loads(config_path.read_text())
+        write_json(project_path, {**project, "number": 2})
+        write_json(config_path, {**config, "sources": {"product": {"file": "replacement.txt"}}})
+
+        summary = self.run_reports(1)
+        alpha, other = summary["projects"]
+        self.assertEqual((alpha["status"], alpha["generated_at"]), ("failed", None))
+        self.assertEqual(alpha["failure"], "Could not observe source 'product'")
+        self.assertEqual(other["status"], "reused")
+        self.assertNotIn('<iframe title="alpha report"', Path(summary["gallery"]).read_text())
+
+        (self.alpha / "replacement.txt").write_text("different Project")
+        self.assertEqual(self.statuses(), {"alpha": "generated", "other": "reused"})
+        replacement = (self.history("alpha", 2) / "index.html").read_text()
+        self.assertIn('"previous": null', unescape(replacement))
+        self.assertNotIn(self.first_commit, replacement)
+        self.assertEqual(original.read_bytes(), original_html)
+
+        write_json(project_path, project)
+        write_json(config_path, config)
+        self.assertEqual(self.statuses(), {"alpha": "reused", "other": "reused"})
+        self.assertIn(self.first_commit, (self.output / "index.html").read_text())
+
+    def test_history_without_project_identity_is_kept_but_regenerated(self):
+        self.statuses()
+        legacy_path = self.history("alpha") / "metadata.json"
+        legacy = json.loads(legacy_path.read_text())
+        legacy.pop("project_identity", None)
+        write_json(legacy_path, legacy)
+        original = legacy_path.read_bytes()
+
+        self.assertEqual(self.statuses(), {"alpha": "generated", "other": "reused"})
+        report = (self.history("alpha", 2) / "index.html").read_text()
+        self.assertIn('"previous": null', unescape(report))
+        self.assertEqual(legacy_path.read_bytes(), original)
 
     def test_invalid_config_and_task_graph_are_per_project_failures(self):
         graph = self.alpha / "report-graph.json"

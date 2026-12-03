@@ -69,9 +69,11 @@ def bundle_files(directory):
     return files
 
 
-def style_element(css):
-    # Linked stylesheets are emitted as raw text in a newly created style element.
-    return "<style>" + re.sub(r"</style", lambda _: r"\3c /style", css, flags=re.IGNORECASE) + "</style>"
+def style_element(css, media):
+    media_attr = "" if media is None else f' media="{escape(media, quote=True)}"'
+    # Stylesheets are emitted as raw text in a newly created style element.
+    css = re.sub(r"</style", lambda _: r"\3c /style", css, flags=re.IGNORECASE)
+    return f"<style{media_attr}>{css}</style>"
 
 
 def css_unescape(match):
@@ -94,6 +96,7 @@ class PassiveReport(HTMLParser):
         self.styles = []
         self.images = {}
         self.raw = None
+        self.style_media = None
         self.html_attrs = {"lang": "en"}
         self.body_attrs = {}
 
@@ -151,11 +154,13 @@ class PassiveReport(HTMLParser):
         attrs = {name: value or "" for name, value in attrs}
         if tag in {"script", "style", "title"}:
             self.raw = tag
+            if tag == "style":
+                self.style_media = attrs.get("media")
         elif tag == "link" and attrs.get("rel", "").lower() == "stylesheet":
             path = self.asset(attrs.get("href", ""))
             if path is not None:
                 css = self.files[path.as_posix()].read_text(encoding="utf-8")
-                self.styles.append(style_element(self.css(css, path.parent)))
+                self.styles.append(style_element(self.css(css, path.parent), attrs.get("media")))
         elif tag == "html":
             self.html_attrs.update(self.attributes(attrs))
         elif tag == "body":
@@ -181,7 +186,7 @@ class PassiveReport(HTMLParser):
 
     def handle_data(self, data):
         if self.raw == "style":
-            self.styles.append(style_element(self.css(data)))
+            self.styles.append(style_element(self.css(data), self.style_media))
         elif self.raw is None:
             self.body.append(escape(data))
 

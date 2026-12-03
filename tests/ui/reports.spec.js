@@ -5,6 +5,19 @@ const {join, resolve} = require('node:path');
 const {pathToFileURL} = require('node:url');
 const {test, expect} = require('@playwright/test');
 
+function exportGallery(bundle, portable, title) {
+  execFileSync('python3', ['-c', `
+from pathlib import Path
+import sys
+from projectweave.report_html import compile_report, render_gallery
+
+bundle, portable, title = sys.argv[1:]
+report = compile_report(Path(bundle), title)
+item = {"project": title, "status": "generated", "generated_at": "2026-12-03T00:00:00+00:00"}
+Path(portable).write_text(render_gallery([(item, report)]), encoding="utf-8")
+`, bundle, portable, title], {cwd: resolve(__dirname, '../..')});
+}
+
 test('an exported gallery shows two independent outcome reports offline', async ({page, viewport}) => {
   const temp = mkdtempSync(join(tmpdir(), 'projectweave-report-'));
   try {
@@ -81,15 +94,7 @@ test('a linked stylesheet shows its local background image in the standalone gal
     writeFileSync(join(styles, 'art.svg'),
       '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="60"><rect width="80" height="60" fill="green"/></svg>');
     const portable = join(temp, 'gallery.html');
-    execFileSync('python3', ['-c', `
-from pathlib import Path
-import sys
-from projectweave.report_html import compile_report, render_gallery
-
-report = compile_report(Path(sys.argv[1]), "CSS artwork")
-item = {"project": "CSS artwork", "status": "generated", "generated_at": "2026-12-03T00:00:00+00:00"}
-Path(sys.argv[2]).write_text(render_gallery([(item, report)]), encoding="utf-8")
-`, bundle, portable], {cwd: resolve(__dirname, '../..')});
+    exportGallery(bundle, portable, 'CSS artwork');
     rmSync(bundle, {recursive: true});
 
     await page.goto(pathToFileURL(portable).href);
@@ -104,6 +109,37 @@ Path(sys.argv[2]).write_text(render_gallery([(item, report)]), encoding="utf-8")
       return [image.naturalWidth, image.naturalHeight];
     });
     expect(size).toEqual([80, 60]);
+  } finally {
+    rmSync(temp, {recursive: true, force: true});
+  }
+});
+
+test('the standalone gallery honors media on inline and linked stylesheets', async ({page}) => {
+  const temp = mkdtempSync(join(tmpdir(), 'projectweave-report-media-'));
+  try {
+    const bundle = join(temp, 'bundle');
+    mkdirSync(bundle);
+    writeFileSync(join(bundle, 'index.html'), `
+      <style media="print">h1 { display: none }</style>
+      <link rel="stylesheet" href="print.css" media="print">
+      <h1>Report heading</h1>
+      <p>Report evidence</p>
+    `);
+    writeFileSync(join(bundle, 'print.css'), 'p { display: none }');
+    const portable = join(temp, 'gallery.html');
+    exportGallery(bundle, portable, 'Media styles');
+    rmSync(bundle, {recursive: true});
+
+    await page.goto(pathToFileURL(portable).href);
+    const report = page.frameLocator('iframe');
+    const heading = report.locator('h1');
+    const evidence = report.locator('p');
+    await expect(heading).toBeVisible();
+    await expect(evidence).toBeVisible();
+
+    await page.emulateMedia({media: 'print'});
+    await expect(heading).toHaveCSS('display', 'none');
+    await expect(evidence).toHaveCSS('display', 'none');
   } finally {
     rmSync(temp, {recursive: true, force: true});
   }
