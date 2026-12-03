@@ -150,17 +150,25 @@ def run_task(directory, task, backend=None, executor=invoke, observer=None):
                    workspace=str(directory), task=task, observer=observer).run()
 
 
+def workspace_path(directory, relative, label):
+    directory = Path(directory).resolve()
+    require(text(relative) and "\0" not in relative and not Path(relative).is_absolute()
+            and not PureWindowsPath(relative).drive and "\\" not in relative,
+            f"{label} path must be Project-workspace-relative", "input")
+    path = (directory / relative).resolve()
+    require(path.is_relative_to(directory), f"{label} path escapes the Project workspace", "input")
+    return path
+
+
+def load_graph(directory, graph_path):
+    return validate(decode(workspace_path(directory, str(graph_path), "Graph").read_text()))
+
+
 def run_graph(directory, graph_path, operator_input=None, backend=None, executor=invoke, observer=None):
     """Run an explicit Project-workspace-relative graph with no Task or implicit lifecycle operations."""
     directory = Path(directory).resolve()
-    graph_path = str(graph_path)
-    require(text(graph_path) and "\0" not in graph_path and not Path(graph_path).is_absolute()
-            and not PureWindowsPath(graph_path).drive and "\\" not in graph_path,
-            "Graph path must be Project-workspace-relative", "input")
-    path = (directory / graph_path).resolve()
-    require(path.is_relative_to(directory), "Graph path escapes the Project workspace", "input")
+    graph = load_graph(directory, graph_path)
     project = load_project(directory)
-    graph = validate(decode(path.read_text()))
     if observer and executor is invoke:
         executor = partial(invoke, on_event=observer)
     return Runtime(graph, project, backend=backend, executor=executor, checkout=partial(worktree, directory),
