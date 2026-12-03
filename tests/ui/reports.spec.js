@@ -114,6 +114,59 @@ test('a linked stylesheet shows its local background image in the standalone gal
   }
 });
 
+test('SVG fragments select distinct HTML and CSS views in the offline gallery', async ({page, context}) => {
+  const temp = mkdtempSync(join(tmpdir(), 'projectweave-report-svg-'));
+  try {
+    const bundle = join(temp, 'bundle');
+    mkdirSync(bundle);
+    writeFileSync(join(bundle, 'index.html'), `
+      <style>
+        .art { width: 80px; height: 60px }
+        .before { background-image: url(diagram.svg#before) }
+        .after { background-image: url("diagram.svg#%61fter") }
+      </style>
+      <img src="diagram.svg#before" alt="Before">
+      <img src="diagram.svg#after" alt="After">
+      <div class="art before" role="img" aria-label="Before background"></div>
+      <div class="art after" role="img" aria-label="After background"></div>
+    `);
+    writeFileSync(join(bundle, 'diagram.svg'), `
+      <svg xmlns="http://www.w3.org/2000/svg" width="80" height="60" viewBox="0 0 160 60">
+        <view id="before" viewBox="0 0 80 60"/>
+        <view id="after" viewBox="80 0 80 60"/>
+        <rect width="80" height="60" fill="red"/>
+        <rect x="80" width="80" height="60" fill="blue"/>
+      </svg>
+    `);
+    const portable = join(temp, 'gallery.html');
+    exportGallery(bundle, portable, 'SVG views');
+    rmSync(bundle, {recursive: true});
+
+    await context.setOffline(true);
+    await page.goto(pathToFileURL(portable).href);
+    const artwork = page.frameLocator('iframe').getByRole('img');
+    await expect(artwork).toHaveCount(4);
+    const colors = await artwork.evaluateAll(elements => Promise.all(elements.map(async element => {
+      let image = element;
+      if (element.tagName !== 'IMG') {
+        const background = getComputedStyle(element).backgroundImage;
+        image = new Image();
+        image.src = background.slice(5, -2);
+      }
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      const pixels = canvas.getContext('2d');
+      pixels.drawImage(image, 0, 0);
+      return Array.from(pixels.getImageData(40, 30, 1, 1).data);
+    })));
+    const red = [255, 0, 0, 255];
+    const blue = [0, 0, 255, 255];
+    expect(colors).toEqual([red, blue, red, blue]);
+  } finally {
+    rmSync(temp, {recursive: true, force: true});
+  }
+});
+
 test('the standalone gallery honors media on inline and linked stylesheets', async ({page}) => {
   const temp = mkdtempSync(join(tmpdir(), 'projectweave-report-media-'));
   try {

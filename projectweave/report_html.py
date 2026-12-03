@@ -6,7 +6,7 @@ from pathlib import PurePosixPath
 from posixpath import normpath
 import re
 import stat
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from .contracts import require
 
@@ -115,18 +115,23 @@ class PassiveReport(HTMLParser):
             path = PurePosixPath(normpath(base / path))
         require(safe and ".." not in path.parts, "Report asset path escapes the bundle", "bundle")
         require(path.as_posix() in self.files, "Missing local report asset", "bundle")
-        return path
+        return path, url.fragment
 
     def image(self, src, base=None):
-        path = self.asset(src, base, IMAGE_TYPES if base is not None else None)
-        if path is None:
+        asset = self.asset(src, base, IMAGE_TYPES if base is not None else None)
+        if asset is None:
             return None
+        path, fragment = asset
         mime = IMAGE_TYPES.get(path.suffix.lower())
         require(mime is not None, "Unsupported report image format", "bundle")
         if path not in self.images:
             content = self.files[path.as_posix()].read_bytes()
             self.images[path] = f"data:{mime};base64,{b64encode(content).decode('ascii')}"
-        return self.images[path]
+        if not fragment:
+            return self.images[path]
+        # Preserve existing URL escapes and SVG view syntax inside a quoted CSS URL.
+        encoded_fragment = quote(fragment, safe="%!$&'()*+,;=:/?@#")
+        return f"{self.images[path]}#{encoded_fragment}"
 
     def css(self, css, base=PurePosixPath(".")):
         def embed(match):
@@ -157,8 +162,9 @@ class PassiveReport(HTMLParser):
             if tag == "style":
                 self.style_media = attrs.get("media")
         elif tag == "link" and attrs.get("rel", "").lower() == "stylesheet":
-            path = self.asset(attrs.get("href", ""))
-            if path is not None:
+            asset = self.asset(attrs.get("href", ""))
+            if asset is not None:
+                path, _ = asset
                 css = self.files[path.as_posix()].read_text(encoding="utf-8")
                 self.styles.append(style_element(self.css(css, path.parent), attrs.get("media")))
         elif tag == "html":
